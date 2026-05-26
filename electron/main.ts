@@ -174,27 +174,35 @@ function startColorPicker() {
   isPicking = true
 
   const displays = screen.getAllDisplays()
+  const totalWidth = displays.reduce((w, d) => w + d.bounds.width, 0)
+  const totalHeight = displays.reduce((h, d) => Math.max(h, d.bounds.height), 0)
+
   pickerWindow = new BrowserWindow({
     x: 0,
     y: 0,
-    width: displays.reduce((w, d) => w + d.bounds.width, 0),
-    height: displays.reduce((h, d) => Math.max(h, d.bounds.height), 0),
+    width: totalWidth,
+    height: totalHeight,
     frame: false,
     transparent: true,
+    backgroundColor: '#00000000',
     resizable: false,
     movable: false,
     alwaysOnTop: true,
     skipTaskbar: true,
     hasShadow: false,
+    show: false,
+    focusable: true,
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       nodeIntegration: false,
-      contextIsolation: true
+      contextIsolation: true,
+      backgroundThrottling: false
     }
   })
 
   pickerWindow.setIgnoreMouseEvents(false)
   pickerWindow.setAlwaysOnTop(true, 'screen-saver')
+  pickerWindow.setVisibleOnAllWorkspaces(true, { visibleOnFullScreen: true })
 
   const pickerHtml = `
     <!DOCTYPE html>
@@ -202,28 +210,57 @@ function startColorPicker() {
     <head>
       <style>
         * { margin: 0; padding: 0; box-sizing: border-box; }
-        html, body { width: 100%; height: 100%; overflow: hidden; cursor: crosshair; }
-        #canvas { position: fixed; top: 0; left: 0; z-index: 1; }
+        html, body {
+          width: 100%;
+          height: 100%;
+          overflow: hidden;
+          cursor: crosshair;
+          background: transparent;
+        }
+        #canvas {
+          position: fixed;
+          top: 0;
+          left: 0;
+          width: 100%;
+          height: 100%;
+          z-index: 1;
+        }
+        #loading {
+          position: fixed;
+          top: 50%;
+          left: 50%;
+          transform: translate(-50%, -50%);
+          color: #fff;
+          font-family: -apple-system, system-ui, sans-serif;
+          font-size: 14px;
+          background: rgba(0,0,0,0.7);
+          padding: 12px 24px;
+          border-radius: 8px;
+          z-index: 9999;
+        }
         #magnifier {
           position: fixed;
           width: 140px;
           height: 140px;
           border: 2px solid #fff;
           border-radius: 8px;
-          background: rgba(0,0,0,0.8);
+          background: rgba(0,0,0,0.85);
           pointer-events: none;
           z-index: 1000;
           display: none;
           box-shadow: 0 4px 20px rgba(0,0,0,0.5);
+          backdrop-filter: blur(4px);
         }
         #magnifier-canvas {
           width: 100%;
           height: 100px;
           border-radius: 6px 6px 0 0;
+          image-rendering: pixelated;
+          image-rendering: crisp-edges;
         }
         #color-info {
           padding: 6px 8px;
-          background: rgba(0,0,0,0.9);
+          background: rgba(0,0,0,0.95);
           color: #fff;
           font-family: -apple-system, system-ui, sans-serif;
           font-size: 11px;
@@ -241,7 +278,8 @@ function startColorPicker() {
         #crosshair::before, #crosshair::after {
           content: '';
           position: absolute;
-          background: rgba(255,255,255,0.8);
+          background: rgba(255,255,255,0.9);
+          box-shadow: 0 0 2px rgba(0,0,0,0.5);
         }
         #crosshair::before {
           top: 50%;
@@ -260,6 +298,7 @@ function startColorPicker() {
       </style>
     </head>
     <body>
+      <div id="loading">正在捕获屏幕...</div>
       <canvas id="canvas"></canvas>
       <div id="magnifier">
         <canvas id="magnifier-canvas" width="140" height="100"></canvas>
@@ -268,18 +307,21 @@ function startColorPicker() {
       <div id="crosshair"></div>
       <script>
         const canvas = document.getElementById('canvas');
-        const ctx = canvas.getContext('2d');
+        const ctx = canvas.getContext('2d', { willReadFrequently: true });
         const magnifier = document.getElementById('magnifier');
         const magnifierCanvas = document.getElementById('magnifier-canvas');
-        const magnifierCtx = magnifierCanvas.getContext('2d');
+        const magnifierCtx = magnifierCanvas.getContext('2d', { willReadFrequently: false });
         const colorInfo = document.getElementById('color-info');
         const crosshair = document.getElementById('crosshair');
+        const loading = document.getElementById('loading');
         
         let screenImage = null;
+        let isReady = false;
         
         window.electronAPI.onCaptureScreen((imageData, width, height) => {
           canvas.width = width;
           canvas.height = height;
+          
           const imgData = new ImageData(new Uint8ClampedArray(imageData), width, height);
           ctx.putImageData(imgData, 0, 0);
           
@@ -289,6 +331,9 @@ function startColorPicker() {
           const offCtx = offscreen.getContext('2d');
           offCtx.putImageData(imgData, 0, 0);
           screenImage = offscreen;
+          
+          isReady = true;
+          loading.style.display = 'none';
         });
         
         function rgbToHex(r, g, b) {
@@ -296,7 +341,7 @@ function startColorPicker() {
         }
         
         document.addEventListener('mousemove', (e) => {
-          if (!screenImage) return;
+          if (!isReady || !screenImage) return;
           
           const x = e.clientX;
           const y = e.clientY;
@@ -304,8 +349,21 @@ function startColorPicker() {
           magnifier.style.display = 'block';
           crosshair.style.display = 'block';
           
-          const magX = x + 20;
-          const magY = y + 20;
+          const displayWidth = window.innerWidth;
+          const displayHeight = window.innerHeight;
+          
+          let magX = x + 20;
+          let magY = y + 20;
+          
+          if (magX + 140 > displayWidth) {
+            magX = x - 160;
+          }
+          if (magY + 140 > displayHeight) {
+            magY = y - 160;
+          }
+          if (magX < 0) magX = 10;
+          if (magY < 0) magY = 10;
+          
           magnifier.style.left = magX + 'px';
           magnifier.style.top = magY + 'px';
           
@@ -313,28 +371,41 @@ function startColorPicker() {
           crosshair.style.top = (y - 10) + 'px';
           
           const zoom = 8;
-          const magSize = 140;
-          const sourceSize = magSize / zoom;
+          const magWidth = 140;
+          const magHeight = 100;
+          const sourceWidth = magWidth / zoom;
+          const sourceHeight = magHeight / zoom;
+          
+          let sourceX = x - sourceWidth / 2;
+          let sourceY = y - sourceHeight / 2;
+          
+          if (sourceX < 0) sourceX = 0;
+          if (sourceY < 0) sourceY = 0;
+          if (sourceX + sourceWidth > canvas.width) sourceX = canvas.width - sourceWidth;
+          if (sourceY + sourceHeight > canvas.height) sourceY = canvas.height - sourceHeight;
+          
+          magnifierCtx.imageSmoothingEnabled = false;
           magnifierCtx.drawImage(
             screenImage,
-            x - sourceSize / 2,
-            y - sourceSize / 2,
-            sourceSize,
-            sourceSize,
+            sourceX,
+            sourceY,
+            sourceWidth,
+            sourceHeight,
             0,
             0,
-            magSize,
-            100
+            magWidth,
+            magHeight
           );
           
           const pixel = ctx.getImageData(x, y, 1, 1).data;
           const hex = rgbToHex(pixel[0], pixel[1], pixel[2]);
-          colorInfo.innerHTML = \`HEX: <span style="color:\${hex}">\${hex}</span>\`;
+          colorInfo.innerHTML = \`HEX: <span style="color:\${hex}; text-shadow: 0 0 2px rgba(0,0,0,0.8)">\${hex}</span>\`;
           
           window.electronAPI.updatePixelColor(pixel[0], pixel[1], pixel[2], hex);
         });
         
         document.addEventListener('click', (e) => {
+          if (!isReady) return;
           const pixel = ctx.getImageData(e.clientX, e.clientY, 1, 1).data;
           const hex = rgbToHex(pixel[0], pixel[1], pixel[2]);
           window.electronAPI.colorPicked(hex, pixel[0], pixel[1], pixel[2]);
@@ -350,11 +421,16 @@ function startColorPicker() {
     </html>
   `
 
+  pickerWindow.webContents.on('did-finish-load', () => {
+    captureScreen()
+  })
+
   pickerWindow.loadURL('data:text/html;charset=utf-8,' + encodeURIComponent(pickerHtml))
 
-  setTimeout(() => {
-    captureScreen()
-  }, 300)
+  pickerWindow.once('ready-to-show', () => {
+    pickerWindow?.show()
+    pickerWindow?.focus()
+  })
 
   pickerWindow.on('closed', () => {
     isPicking = false
